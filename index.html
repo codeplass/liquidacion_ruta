@@ -690,6 +690,39 @@ function leerSesionLocal() {
 function borrarSesionLocal() {
   try { localStorage.removeItem("liq_session"); } catch(e){} }
 
+// ── Cuentas internas (Firebase Auth) ──
+// Los repartidores entran con Firebase Auth usando un correo interno generado a partir de su
+// usuario (ej. juan_perez@codeplass.app). No es un correo real: el repartidor solo escribe su
+// usuario y su contraseña. Las contraseñas ya NO se guardan en la base de datos.
+const DOMINIO_LOGIN = "codeplass.app";
+function slugUsuario(n) {
+  return String(n||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_+|_+$/g,"");
+}
+function emailInterno(n) { return slugUsuario(n)+"@"+DOMINIO_LOGIN; }
+let _appSec = null;
+function authSecundario() {
+  if(!_appSec) _appSec = firebase.initializeApp(firebaseConfig, "secundaria");
+  return _appSec.auth();
+}
+// Crea la cuenta en una instancia aparte para NO cerrar la sesión del admin. Devuelve el uid.
+// Si la cuenta ya existe con esa misma contraseña (migración repetida) devuelve su uid;
+// si existe con otra contraseña lanza error.
+async function crearCuentaAuth(email, pass) {
+  const a = authSecundario();
+  let uid;
+  try {
+    const cred = await a.createUserWithEmailAndPassword(email, pass);
+    uid = cred.user.uid;
+  } catch(e) {
+    if(e.code === "auth/email-already-in-use") {
+      const cred = await a.signInWithEmailAndPassword(email, pass);
+      uid = cred.user.uid;
+    } else throw e;
+  }
+  try { await a.signOut(); } catch(e){}
+  return uid;
+}
+
 async function iniciarSesionConUsuario(usuario) {
   _loginEnProceso = false;
   const admin = usuario.rol === "admin";
@@ -791,6 +824,42 @@ async function iniciarSesion() {
   state.appPassError=""; state.cargandoDatos=true; _loginEnProceso=true; render();
 
   try {
+    // 1) Firebase Auth: correo directo (admin) o correo interno generado del usuario (repartidores)
+    const emailLogin = nombreInput.includes("@") ? nombreInput : emailInterno(nombreInput);
+    let credAuth = null;
+    try {
+      credAuth = await auth.signInWithEmailAndPassword(emailLogin, pass);
+    } catch(e) {
+      if(e.code==="auth/too-many-requests") {
+        state.appPassError="Demasiados intentos. Intenta más tarde."; state.cargandoDatos=false; _loginEnProceso=false; render(); return;
+      }
+      // Sin cuenta en Auth o contraseña distinta: se prueba el método anterior más abajo
+    }
+    if(credAuth) {
+      const perfil = await fbGet("usuarios/"+credAuth.user.uid);
+      if(!perfil) {
+        await auth.signOut();
+        state.appPassError="Tu cuenta no tiene perfil. Consulta al administrador."; state.cargandoDatos=false; _loginEnProceso=false; render(); return;
+      }
+      if(perfil.rol !== "admin") {
+        let repActivo = "";
+        try { const dd = await fbGet("datos-dia"); repActivo = dd?.repartidor || ""; } catch(e) {}
+        const repVinc = perfil.repartidorVinculado || "";
+        if(repActivo && repVinc && repActivo !== repVinc) {
+          await auth.signOut();
+          state.appPassError = `Ya hay una sesión activa del repartidor "${repActivo}". Solo el administrador puede ingresar mientras haya una sesión de entrega activa.`;
+          state.cargandoDatos=false; _loginEnProceso=false; render(); return;
+        }
+      }
+      await iniciarSesionConUsuario({
+        id:credAuth.user.uid, nombre:perfil.nombre||nombreInput, rol:perfil.rol||"repartidor",
+        email:perfil.rol==="admin"?(perfil.email||credAuth.user.email):undefined,
+        repartidorVinculado:perfil.repartidorVinculado||""
+      });
+      return;
+    }
+
+    // 2) Método anterior (temporal, mientras los repartidores se migran a Firebase Auth)
     const usuarios = await fbGet("usuarios") || {};
     const found = Object.values(usuarios).find(u =>
       (u.nombre||"").toLowerCase() === nombreInput.toLowerCase()
@@ -1043,55 +1112,113 @@ async function cargarUsuarios() {
   setState({adminUsuarios: usu, screenAdmin:"usuarios"});
 }
 
-async function guardarUsuario() {
-  const f = state.adminUsuForm;
-  if(!f) return;
-  const nombre = (f.nombre||"").trim();
-  const pass = (f.pass||"").trim();
-  const rol = f.rol || "repartidor";
-  const email = (f.email||"").trim();
-
-  if(!nombre) { setState({adminUsuError:"El nombre es requerido."}); return; }
-  if(!f.editando && !pass) { setState({adminUsuError:"La contraseña es requerida."}); return; }
-  if(rol === "admin" && !email) { setState({adminUsuError:"El correo es requerido para el administrador."}); return; }
-
-  setState({adminUsuError:"", guardandoUsuario:true});
-  try {
-    let uid = f.id;
-    if(!f.editando) {
-      if(rol === "admin") {
-        // Crear en Firebase Auth
-        if(pass.length < 6) { setState({adminUsuError:"La contraseña debe tener mínimo 6 caracteres.", guardandoUsuario:false}); return; }
-        const cred = await auth.createUserWithEmailAndPassword(email, pass);
-        uid = cred.user.uid;
-        // Re-autenticar al admin actual
-        const adminPerfil = await fbGet("usuarios/"+state.usuarioActual.id);
-        if(adminPerfil?.email) {
-          const adminPass = prompt("Para continuar, confirma tu contraseña de administrador:");
-          if(adminPass) await auth.signInWithEmailAndPassword(adminPerfil.email, adminPass);
+async function migrarRepartidores() {
+  const usu = await fbGet("usuarios") || {};
+  const pend = Object.values(usu).filter(u => u && u.rol !== "admin" && u.pass);
+  if(!pend.length) { showToast("No hay usuarios pendientes de migrar","#27ae60"); return; }
+  showModal({
+    titulo:"🔐 Migrar repartidores",
+    mensaje:"Se crearán cuentas seguras para: "+pend.map(u=>u.nombre).join(", ")+".\n\nSu usuario y contraseña NO cambian: entran igual que siempre. La contraseña se borra de la base de datos.",
+    tipo:"confirm", btnAceptar:"Migrar", btnCancelar:"Cancelar",
+    onAceptar: async () => {
+      const ok = [], fallos = [];
+      for(const u of pend) {
+        try {
+          if(!slugUsuario(u.nombre)) throw new Error("el nombre no tiene letras ni números");
+          if(String(u.pass).length < 6) throw new Error("la contraseña tiene menos de 6 caracteres");
+          const email = emailInterno(u.nombre);
+          const uid = await crearCuentaAuth(email, String(u.pass));
+          const nuevo = {...u, id:uid, loginEmail:email};
+          delete nuevo.pass; delete nuevo.editando;
+          await fbSet("usuarios/"+uid, nuevo);
+          if(u.id && u.id !== uid) await fbRemove("usuarios/"+u.id);
+          ok.push(u.nombre);
+        } catch(e) {
+          let m = e.message || "error";
+          if(e.code==="auth/invalid-credential"||e.code==="auth/wrong-password"||e.code==="auth/invalid-login-credentials") m = "ya existe una cuenta con ese usuario y otra contraseña";
+          else if(e.code==="auth/weak-password") m = "contraseña muy débil";
+          fallos.push(u.nombre+" ("+m+")");
         }
-        await fbSet("usuarios/"+uid, {id:uid, nombre, email, rol:"admin"});
-      } else {
-        // Repartidor: solo en DB
-        uid = nombre.toLowerCase().replace(/[^a-z0-9]/g,"_")+"_"+Date.now();
-        await fbSet("usuarios/"+uid, {id:uid, nombre, pass, rol:"repartidor"});
       }
-    } else {
-      // Editar: actualizar perfil
-      const updates = {id:uid, nombre, rol};
-      if(rol === "admin") updates.email = email;
-      if(rol === "repartidor" && pass) updates.pass = pass;
-      await fbSet("usuarios/"+uid, {...f, ...updates});
+      const usu2 = await fbGet("usuarios") || {};
+      setState({adminUsuarios:usu2});
+      showModal({
+        titulo: fallos.length ? "⚠️ Migración con pendientes" : "✅ Migración completa",
+        mensaje:"Migrados: "+(ok.length?ok.join(", "):"ninguno")+(fallos.length?"\n\nNo migrados: "+fallos.join("; "):""),
+        tipo:"alert", btnAceptar:"Entendido"
+      });
     }
-    const usu = await fbGet("usuarios") || {};
-    setState({adminUsuarios:usu, adminUsuForm:null, adminUsuError:"", guardandoUsuario:false});
-    showToast("✅ Usuario guardado","#27ae60");
-  } catch(e) {
-    let msg = "Error al guardar usuario.";
-    if(e.code==="auth/email-already-in-use") msg="Ese correo ya está registrado.";
-    else if(e.code==="auth/weak-password") msg="Contraseña muy débil (mín. 6 caracteres).";
-    setState({adminUsuError:msg, guardandoUsuario:false});
-  }
+  });
+}
+
+// Cada usuario cambia su propia contraseña (Firebase Auth no permite cambiar la de otro desde la app)
+function abrirModalCambiarPass() {
+  const prev = document.getElementById("modal-cambiar-pass");
+  if(prev) prev.remove();
+  const u = auth.currentUser;
+  if(!u || !u.email) { showToast("Tu usuario aún no está migrado. Pide al administrador migrarlo.","#c0392b"); return; }
+
+  const overlay = document.createElement("div");
+  overlay.id = "modal-cambiar-pass";
+  overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:10000;padding:16px;font-family:sans-serif;";
+  const box = document.createElement("div");
+  box.style.cssText = "background:#fff;border-radius:14px;padding:28px;width:100%;max-width:360px;";
+  const t = document.createElement("h3");
+  t.textContent = "🔑 Cambiar contraseña";
+  t.style.cssText = "margin:0 0 18px;color:#1e3a5f;font-size:16px;";
+  box.appendChild(t);
+  const campo = (label, ph) => {
+    const wrap = document.createElement("div"); wrap.style.marginBottom = "12px";
+    const l = document.createElement("label"); l.textContent = label;
+    l.style.cssText = "display:block;font-size:12px;font-weight:600;color:#555;margin-bottom:4px;";
+    const i = document.createElement("input"); i.type = "password"; i.placeholder = ph;
+    i.style.cssText = "width:100%;padding:10px 12px;border-radius:8px;border:1px solid #ccc;font-size:14px;box-sizing:border-box;font-family:sans-serif;";
+    wrap.appendChild(l); wrap.appendChild(i); box.appendChild(wrap);
+    return i;
+  };
+  const iAct = campo("Contraseña actual", "Tu contraseña actual");
+  const iNue = campo("Nueva contraseña", "Mínimo 6 caracteres");
+  const iConf = campo("Repetir nueva contraseña", "Repite la nueva contraseña");
+  const err = document.createElement("p");
+  err.style.cssText = "color:#c00;font-size:12px;margin:0 0 10px;display:none;";
+  box.appendChild(err);
+  const fila = document.createElement("div"); fila.style.cssText = "display:flex;gap:10px;";
+  const bOk = document.createElement("button"); bOk.textContent = "💾 Guardar";
+  bOk.style.cssText = "flex:1;background:#1e3a5f;color:#fff;border:none;border-radius:8px;padding:11px;font-size:14px;font-weight:700;cursor:pointer;";
+  const bNo = document.createElement("button"); bNo.textContent = "Cancelar";
+  bNo.style.cssText = "flex:1;background:#eee;color:#555;border:none;border-radius:8px;padding:11px;font-size:14px;font-weight:700;cursor:pointer;";
+  bNo.addEventListener("click", () => overlay.remove());
+  fila.appendChild(bOk); fila.appendChild(bNo); box.appendChild(fila);
+  const mostrar = (m) => { err.textContent = m; err.style.display = "block"; };
+  bOk.addEventListener("click", async () => {
+    err.style.display = "none";
+    const act = iAct.value, nue = iNue.value, conf = iConf.value;
+    if(!act) { mostrar("Escribe tu contraseña actual."); return; }
+    if(nue.length < 6) { mostrar("La nueva contraseña debe tener mínimo 6 caracteres."); return; }
+    if(nue !== conf) { mostrar("Las contraseñas nuevas no coinciden."); return; }
+    if(nue === act) { mostrar("La nueva contraseña debe ser distinta a la actual."); return; }
+    bOk.disabled = true; bOk.textContent = "Guardando...";
+    try {
+      const cred = firebase.auth.EmailAuthProvider.credential(u.email, act);
+      await u.reauthenticateWithCredential(cred);
+      await u.updatePassword(nue);
+      overlay.remove();
+      showToast("✅ Contraseña actualizada","#27ae60");
+    } catch(e) {
+      let m = "No se pudo cambiar la contraseña.";
+      if(e.code==="auth/wrong-password"||e.code==="auth/invalid-credential"||e.code==="auth/invalid-login-credentials") m = "La contraseña actual es incorrecta.";
+      else if(e.code==="auth/weak-password") m = "Contraseña muy débil (mín. 6 caracteres).";
+      else if(e.code==="auth/too-many-requests") m = "Demasiados intentos. Intenta más tarde.";
+      mostrar(m);
+      bOk.disabled = false; bOk.textContent = "💾 Guardar";
+    }
+  });
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+  setTimeout(() => iAct.focus(), 100);
+}
+function btnCambiarPass(mt) {
+  return el("button",{style:{background:"none",border:"none",color:"#aaa",fontSize:"13px",cursor:"pointer",marginTop:mt||"4px",display:"block",marginLeft:"auto",marginRight:"auto"},onClick:abrirModalCambiarPass},"🔑 Cambiar contraseña");
 }
 
 // Para re-autenticar al admin después de crear usuario
@@ -1107,7 +1234,7 @@ async function confirmarReauth() {
 }
 
 async function eliminarUsuario(id) {
-  showModal({titulo:"🗑️ Eliminar usuario", mensaje:"¿Eliminar este usuario? Solo se elimina el perfil, no la cuenta de acceso.", tipo:"confirm", btnAceptar:"Eliminar", colorAceptar:"#c0392b", btnCancelar:"Cancelar",
+  showModal({titulo:"🗑️ Eliminar usuario", mensaje:"¿Eliminar este usuario? Se elimina el perfil. La cuenta de acceso sigue en Firebase → Authentication (bórrala allí si vas a crear de nuevo este usuario).", tipo:"confirm", btnAceptar:"Eliminar", colorAceptar:"#c0392b", btnCancelar:"Cancelar",
     onAceptar: async () => { await fbRemove("usuarios/"+id); const usu = await fbGet("usuarios") || {}; setState({adminUsuarios:usu}); showToast("Usuario eliminado","#c0392b"); } }); return;
   await fbRemove("usuarios/"+id);
   const usu = await fbGet("usuarios") || {};
@@ -1326,6 +1453,7 @@ function renderOpciones() {
   })));
   box.appendChild(btn("👥","Administrar usuarios","#6c3483",cargarUsuarios));
 
+  box.appendChild(btnCambiarPass("8px"));
   const salir=el("button",{style:{background:"none",border:"none",color:"#aaa",fontSize:"13px",cursor:"pointer",marginTop:"8px"},onClick:cerrarSesion},"🚪 Cerrar sesión");
   box.appendChild(salir);
   wrap.appendChild(box);
@@ -6562,6 +6690,7 @@ function renderMenuRepartidor() {
     box.appendChild(btn("📦","Carga por producto","#0d9488", ()=>setState({screen:"cargaProducto",busquedaCarga:"",cargaEstatus:""})));
   }
 
+  box.appendChild(btnCambiarPass("4px"));
   box.appendChild(el("button",{style:{background:"none",border:"none",color:"#aaa",fontSize:"13px",cursor:"pointer",marginTop:"4px"},onClick:cerrarSesion},"🚪 Cerrar sesión"));
   wrap.appendChild(box);
   return wrap;
@@ -6750,6 +6879,7 @@ function renderMenu() {
     box.appendChild(btn("📅","Ver historial","#2980b9","#fff",abrirHistorial));
   }
 
+  box.appendChild(btnCambiarPass("8px"));
   box.appendChild(el("button",{style:{background:"none",border:"none",color:"#aaa",fontSize:"13px",cursor:"pointer",marginTop:"8px"},onClick:cerrarSesion},"🚪 Cerrar sesión"));
   wrap.appendChild(box);
   return wrap;
@@ -7030,6 +7160,13 @@ function abrirModalUsuario(usuarioExistente) {
 
   const {wrap:wNombre, inp:iNombre} = campo("Nombre de usuario","text",datos.nombre,"Ej: Juan");
   box.appendChild(wNombre);
+  if(editando && datos.loginEmail) {
+    iNombre.disabled = true; iNombre.style.background = "#f0f0f0";
+    const hintN = document.createElement("p");
+    hintN.textContent = "El usuario no se puede cambiar: es con el que entra a la app.";
+    hintN.style.cssText = "font-size:11px;color:#aaa;margin:4px 0 0;";
+    wNombre.appendChild(hintN);
+  }
 
   // Select rol
   const wRol = document.createElement("div"); wRol.style.marginBottom="14px";
@@ -7051,7 +7188,11 @@ function abrirModalUsuario(usuarioExistente) {
   // Contraseña
   const passLabel = editando && datos.rol==="repartidor" ? "Nueva contraseña (vacío = no cambiar)" : "Contraseña";
   const passPlaceholder = datos.rol==="admin" ? "Mínimo 6 caracteres" : "Contraseña de acceso";
-  const {wrap:wPass, inp:iPass} = campo(passLabel,"password",datos.pass||"",passPlaceholder);
+  const {wrap:wPass, inp:iPass} = campo(passLabel,"password","",passPlaceholder);
+  const esCuentaAuth = editando && datos.rol==="repartidor" && !!datos.loginEmail;
+  const notaRep = document.createElement("div");
+  notaRep.style.cssText="background:#fff8e1;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:12px;color:#795548;";
+  notaRep.textContent="💡 La contraseña la cambia cada usuario desde la app (🔑 Cambiar contraseña). Si la olvidó: elimina su cuenta en Firebase → Authentication → Users y crea el usuario de nuevo.";
 
   // Nota admin no puede cambiar pass aquí
   const notaAdmin = document.createElement("div");
@@ -7088,7 +7229,10 @@ function abrirModalUsuario(usuarioExistente) {
       if(!notaAdmin.parentNode) box.insertBefore(notaAdmin, errP.parentNode ? errP : btnRow);
     } else {
       if(notaAdmin.parentNode) notaAdmin.remove();
-      if(!wPass.parentNode) box.insertBefore(wPass, errP.parentNode ? errP : btnRow);
+      if(esCuentaAuth) {
+        if(wPass.parentNode) wPass.remove();
+        if(!notaRep.parentNode) box.insertBefore(notaRep, errP.parentNode ? errP : btnRow);
+      } else if(!wPass.parentNode) box.insertBefore(wPass, errP.parentNode ? errP : btnRow);
       if(!wVinculo.parentNode) box.insertBefore(wVinculo, wPass.parentNode ? wPass : (errP.parentNode ? errP : btnRow));
     }
   };
@@ -7128,29 +7272,25 @@ function abrirModalUsuario(usuarioExistente) {
     if(!nombre) { mostrarError("El nombre es requerido."); return; }
     if(esAdmin && !email) { mostrarError("El correo es requerido para el administrador."); return; }
     if(!editando && !pass) { mostrarError("La contraseña es requerida."); return; }
-    if(esAdmin && !editando && pass.length < 6) { mostrarError("La contraseña debe tener mínimo 6 caracteres."); return; }
+    if(!editando && pass.length < 6) { mostrarError("La contraseña debe tener mínimo 6 caracteres."); return; }
 
     btnGuardar.disabled=true; btnGuardar.textContent="Guardando...";
     try {
       let uid = datos.id;
       if(!editando) {
         if(esAdmin) {
-          const cred = await auth.createUserWithEmailAndPassword(email, pass);
-          uid = cred.user.uid;
-          const adminPerfil = await fbGet("usuarios/"+state.usuarioActual.id);
-          if(adminPerfil?.email) {
-            const adminPass = prompt("Confirma tu contraseña de administrador para continuar:");
-            if(adminPass) await auth.signInWithEmailAndPassword(adminPerfil.email, adminPass);
-          }
+          uid = await crearCuentaAuth(email, pass);
           await fbSet("usuarios/"+uid, {id:uid, nombre, email, rol:"admin"});
         } else {
-          uid = nombre.toLowerCase().replace(/[^a-z0-9]/g,"_")+"_"+Date.now();
-          await fbSet("usuarios/"+uid, {id:uid, nombre, pass, rol:"repartidor", repartidorVinculado:selVinculo.value||""});
+          if(!slugUsuario(nombre)) throw {code:"app/nombre-invalido"};
+          const emailRep = emailInterno(nombre);
+          uid = await crearCuentaAuth(emailRep, pass);
+          await fbSet("usuarios/"+uid, {id:uid, nombre, loginEmail:emailRep, rol:"repartidor", repartidorVinculado:selVinculo.value||""});
         }
       } else {
         const updates = {...datos, nombre, rol};
         if(esAdmin) updates.email = email;
-        if(!esAdmin && pass) updates.pass = pass;
+        if(!esAdmin && pass && !datos.loginEmail) updates.pass = pass;
         if(!esAdmin) updates.repartidorVinculado = selVinculo.value || "";
         await fbSet("usuarios/"+uid, updates);
       }
@@ -7163,6 +7303,8 @@ function abrirModalUsuario(usuarioExistente) {
       let msg="Error al guardar.";
       if(e.code==="auth/email-already-in-use") msg="Ese correo ya está registrado.";
       else if(e.code==="auth/weak-password") msg="Contraseña muy débil (mín. 6 caracteres).";
+      else if(e.code==="auth/invalid-credential"||e.code==="auth/wrong-password"||e.code==="auth/invalid-login-credentials") msg="Esa cuenta ya existe en Firebase con otra contraseña. Elimínala en Firebase → Authentication → Users y créala de nuevo.";
+      else if(e.code==="app/nombre-invalido") msg="El nombre debe tener letras o números.";
       mostrarError(msg);
       btnGuardar.disabled=false; btnGuardar.textContent="💾 Guardar";
     }
@@ -7189,6 +7331,15 @@ function renderAdminUsuarios() {
 
   // Botón nuevo usuario
   inner.appendChild(el("button",{style:{width:"100%",background:"#6c3483",color:"#fff",border:"none",borderRadius:"10px",padding:"12px",fontSize:"14px",fontWeight:"700",cursor:"pointer",marginBottom:"16px"},onClick:()=>abrirModalUsuario(null)},"+ Nuevo usuario"));
+
+  // Repartidores con contraseña aún guardada en la base (sin migrar a Firebase Auth)
+  const pendMig = Object.values(state.adminUsuarios||{}).filter(u => u && u.rol!=="admin" && u.pass);
+  if(pendMig.length) {
+    const aviso = el("div",{style:{background:"#fdecea",borderRadius:"10px",padding:"14px 16px",marginBottom:"16px",fontSize:"13px",color:"#922b21"}});
+    aviso.appendChild(el("div",{style:{fontWeight:"700",marginBottom:"6px"}},"⚠️ "+pendMig.length+" repartidor(es) con la contraseña guardada sin protección"));
+    aviso.appendChild(el("button",{style:{background:"#c0392b",color:"#fff",border:"none",borderRadius:"8px",padding:"9px 16px",cursor:"pointer",fontSize:"13px",fontWeight:"700"},onClick:migrarRepartidores},"🔐 Migrar a cuentas seguras"));
+    inner.appendChild(aviso);
+  }
 
   // Lista de usuarios
   const usu = state.adminUsuarios || {};
