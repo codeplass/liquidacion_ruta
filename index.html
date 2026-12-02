@@ -680,7 +680,7 @@ let _authResuelto = false;
 
 function guardarSesionLocal(usuario) {
   try { localStorage.setItem("liq_session", JSON.stringify(usuario)); } catch(e){}
-  try { localStorage.setItem("liq_lastuser", usuario.nombre||""); } catch(e){}
+  try { localStorage.setItem("liq_lastuser", usuario.email||usuario.nombre||""); } catch(e){}
 }
 function guardarPersonalLocal() {
   // No guardar repartidor/auxiliar: deben seleccionarse siempre al entrar
@@ -816,6 +816,21 @@ async function iniciarSesionConUsuario(usuario) {
   }
 }
 
+// Si el perfil del admin no está guardado bajo su uid de Firebase Auth (cuentas antiguas), lo copia ahí.
+// Las reglas de seguridad identifican al admin por usuarios/<uid>/rol, así que debe existir en esa ruta.
+async function rescatarPerfilAdmin(user) {
+  try {
+    const todos = await fbGet("usuarios") || {};
+    const hallado = Object.entries(todos).find(([k,u]) => u && u.rol==="admin" && (u.email||"").toLowerCase()===(user.email||"").toLowerCase());
+    if(!hallado) return null;
+    const [claveVieja, viejo] = hallado;
+    const nuevo = {...viejo, id:user.uid}; delete nuevo.editando;
+    await fbSet("usuarios/"+user.uid, nuevo);
+    if(claveVieja !== user.uid) await fbRemove("usuarios/"+claveVieja);
+    return nuevo;
+  } catch(e) { return null; }
+}
+
 async function iniciarSesion() {
   if(_loginEnProceso) return;
   const nombreInput = (state.appUser||"").trim();
@@ -827,16 +842,15 @@ async function iniciarSesion() {
     // 1) Firebase Auth: correo directo (admin) o correo interno generado del usuario (repartidores)
     const emailLogin = nombreInput.includes("@") ? nombreInput : emailInterno(nombreInput);
     let credAuth = null;
+    let errAuth = null;
     try {
       credAuth = await auth.signInWithEmailAndPassword(emailLogin, pass);
     } catch(e) {
-      if(e.code==="auth/too-many-requests") {
-        state.appPassError="Demasiados intentos. Intenta más tarde."; state.cargandoDatos=false; _loginEnProceso=false; render(); return;
-      }
-      // Sin cuenta en Auth o contraseña distinta: se prueba el método anterior más abajo
+      errAuth = e;
     }
     if(credAuth) {
-      const perfil = await fbGet("usuarios/"+credAuth.user.uid);
+      let perfil = await fbGet("usuarios/"+credAuth.user.uid);
+      if(!perfil && !emailLogin.endsWith("@"+DOMINIO_LOGIN)) perfil = await rescatarPerfilAdmin(credAuth.user);
       if(!perfil) {
         await auth.signOut();
         state.appPassError="Tu cuenta no tiene perfil. Consulta al administrador."; state.cargandoDatos=false; _loginEnProceso=false; render(); return;
@@ -859,63 +873,24 @@ async function iniciarSesion() {
       return;
     }
 
-    // 2) Método anterior (temporal, mientras los repartidores se migran a Firebase Auth)
-    const usuarios = await fbGet("usuarios") || {};
-    const found = Object.values(usuarios).find(u =>
-      (u.nombre||"").toLowerCase() === nombreInput.toLowerCase()
-    );
-
-    if(!found) { state.appPassError="Usuario no encontrado."; state.cargandoDatos=false; _loginEnProceso=false; render(); return; }
-
-    // Si es repartidor, verificar que no haya otro repartidor activo en datos-dia
-    if(found.rol !== "admin") {
-      try {
-        const dd = await fbGet("datos-dia");
-        const repActivo = dd?.repartidor || "";
-        const repVinc = found.repartidorVinculado || "";
-        if(repActivo && repVinc && repActivo !== repVinc) {
-          state.appPassError = `Ya hay una sesión activa del repartidor "${repActivo}". Solo el administrador puede ingresar mientras haya una sesión de entrega activa.`;
-          state.cargandoDatos=false; _loginEnProceso=false; render(); return;
-        }
-      } catch(e) {}
-    }
-
-    if(found.rol === "admin" && found.email) {
-      try {
-        const cred = await auth.signInWithEmailAndPassword(found.email, pass);
-        const usuario = {id:cred.user.uid, nombre:found.nombre, rol:"admin", email:found.email};
-        await iniciarSesionConUsuario(usuario);
-      } catch(e) {
-        let msg = "Contraseña incorrecta.";
-        if(e.code==="auth/too-many-requests") msg="Demasiados intentos. Intenta más tarde.";
-        state.appPassError=msg; state.cargandoDatos=false; _loginEnProceso=false; render();
-      }
-    } else {
-      if(found.pass !== pass) { state.appPassError="Contraseña incorrecta."; state.cargandoDatos=false; _loginEnProceso=false; render(); return; }
-      const usuario = {id:found.id, nombre:found.nombre, rol:found.rol||"repartidor", repartidorVinculado:found.repartidorVinculado||""};
-      await iniciarSesionConUsuario(usuario);
-    }
+    // Sin cuenta en Firebase Auth o contraseña incorrecta. Mensaje único: no revela si el usuario existe.
+    let msgErr = "Usuario o contraseña incorrectos.";
+    if(errAuth && errAuth.code==="auth/too-many-requests") msgErr = "Demasiados intentos. Intenta más tarde.";
+    else if(errAuth && errAuth.code==="auth/network-request-failed") msgErr = "Error al conectar. Verifica tu conexión.";
+    state.appPassError=msgErr; state.cargandoDatos=false; _loginEnProceso=false; render();
   } catch(e) {
     state.appPassError="Error al conectar. Verifica tu conexión."; state.cargandoDatos=false; _loginEnProceso=false; render();
   }
 }
 
 async function recuperarContrasena() {
-  const nombreInput = (state.appUser||"").trim();
-  if(!nombreInput) { setState({appPassError:"Ingresa tu nombre de usuario primero."}); return; }
+  const email = (state.appUser||"").trim();
+  if(!email.includes("@")) { setState({appPassError:"Escribe tu correo en el campo de usuario para recuperar la contraseña."}); return; }
   try {
-    const usuarios = await fbGet("usuarios") || {};
-    const found = Object.values(usuarios).find(u =>
-      (u.nombre||"").toLowerCase() === nombreInput.toLowerCase()
-    );
-    if(!found || found.rol !== "admin" || !found.email) {
-      setState({appPassError:"Solo el administrador puede recuperar su contraseña por correo."});
-      return;
-    }
-    await auth.sendPasswordResetEmail(found.email);
+    await auth.sendPasswordResetEmail(email);
     setState({appPassError:"", resetEnviado:true});
   } catch(e) {
-    setState({appPassError:"No se pudo enviar el correo de recuperación."});
+    setState({appPassError: e.code==="auth/too-many-requests" ? "Demasiados intentos. Intenta más tarde." : "No se pudo enviar el correo de recuperación."});
   }
 }
 
@@ -6397,7 +6372,7 @@ function renderLogin() {
   // ── Usuario ──
   box.appendChild(lbl("Usuario"));
   const emailInp = document.createElement("input");
-  emailInp.type = "text"; emailInp.placeholder = "Nombre de usuario";
+  emailInp.type = "text"; emailInp.placeholder = "Usuario (administrador: su correo)";
   emailInp.value = state.appUser || "";
   emailInp.style.cssText = "width:100%;padding:10px 12px;border-radius:8px;border:1px solid #ccc;font-size:14px;box-sizing:border-box;font-family:sans-serif;margin-bottom:12px;";
   emailInp.addEventListener("input", e => { state.appUser = e.target.value; });
