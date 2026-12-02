@@ -1224,6 +1224,15 @@ async function procesarArchivo(file) {
     const wb=XLSX.read(buf,{type:"array"});
     const ws=wb.Sheets[wb.SheetNames[0]];
     const raw=XLSX.utils.sheet_to_json(ws,{header:1,defval:""});
+    await procesarFilas(raw, file.name);
+  } catch(e){setState({error:"Error: "+e.message});}
+}
+
+// Procesa las filas del "Detalle por Ruta" (vengan del Excel o de Odoo) y arma el día de entregas.
+// fechaForzada (opcional): fecha de liquidación; el Excel no la trae y usa la que está en pantalla.
+async function procesarFilas(raw, nombreArchivo, fechaForzada) {
+  setState({error:""});
+  try {
     const map=parseFile(raw);
     if(!Object.keys(map).length){setState({error:"No se encontraron entregas."});return;}
     // Limpiar claves para Firebase (no permite . # $ / [ ])
@@ -1234,16 +1243,63 @@ async function procesarArchivo(file) {
       Object.entries(v.pedidos||{}).forEach(([pk,pv])=>{cleanPedidos[cleanKey(pk)]={...pv,pedidoOriginal:pk};});
       cleanMap[cleanKey(k)]={...v,pedidos:cleanPedidos,nombreOriginal:k};
     });
-    await fbSet("datos-dia",{clienteMap:cleanMap,fileName:file.name,fecha:state.fecha});
+    const fechaDia = fechaForzada || state.fecha;
+    await fbSet("datos-dia",{clienteMap:cleanMap,fileName:nombreArchivo,fecha:fechaDia});
     setState({
       clienteMap:cleanMap,devoluciones:[],entregados:{},estadoEntrega:{},motivosDevTotal:{},descuentos:{},comentarios:{},comentariosGen:{},bloqueados:{},
       deposito:"",transferencia:"",gastosDetalle:[{desc:"",monto:"",comentario:"",deCuenta:true}],
       billetes:Object.fromEntries(BILLETES.map(b=>[b,""])),monedas:"",confirmado:false,
       modoPago:{},pagoPendiente:{},
       loginRepartidor:"",loginAuxiliar:"",
-      fileName:file.name,screen:"main",busqueda:"",modoHistorial:false,esDiaActivo:true,_claveEdicionHist:""
+      fileName:nombreArchivo,fecha:fechaDia,screen:"main",busqueda:"",modoHistorial:false,esDiaActivo:true,_claveEdicionHist:""
     });
   } catch(e){setState({error:"Error: "+e.message});}
+}
+
+// ── Cargar entregas preparadas desde Odoo ──
+// Claude lee Odoo (solo lectura) y deja las filas en el nodo "entregas-odoo" (solo administrador).
+// Aquí se leen, se revisan (totales contra lo que Claude calculó) y se cargan con el mismo proceso del Excel.
+async function cargarDesdeOdoo() {
+  setState({error:""});
+  let st;
+  try { st = await fbGet("entregas-odoo"); }
+  catch(e){ showModal({titulo:"📥 Cargar desde Odoo", mensaje:"No se pudo leer lo preparado desde Odoo: "+e.message, tipo:"alert", btnAceptar:"Entendido"}); return; }
+  if(!st || !st.filas){
+    showModal({titulo:"📥 Cargar desde Odoo", mensaje:"Todavía no hay entregas preparadas desde Odoo.\n\nPídele a Claude que prepare las del día (fechas, exclusiones) y vuelve a intentar.", tipo:"alert", btnAceptar:"Entendido"});
+    return;
+  }
+  const aArr = x => Array.isArray(x) ? x : Object.values(x||{});
+  const raw = aArr(st.filas).map(f => { const r = aArr(f).slice(0,6); while(r.length<6) r.push(""); return r.map(c => c==null ? "" : c); });
+  const res = st.resumen || {};
+  const map = parseFile(raw);
+  const nCli = Object.keys(map).length;
+  if(!nCli){ showModal({titulo:"📥 Cargar desde Odoo", mensaje:"Lo preparado no contiene entregas.", tipo:"alert", btnAceptar:"Entendido"}); return; }
+  // Verificación: lo que lee la app debe cuadrar con lo que Claude calculó al armar las filas
+  let entregable=0, pre=0, nLin=0;
+  Object.values(map).forEach(c=>Object.values(c.pedidos).forEach(p=>p.lineas.forEach(l=>{
+    nLin++; if(/^pre$/i.test(l.estPed||"")) pre+=l.monto; else entregable+=l.monto;
+  })));
+  const esperadoEnt = (res.total_blo||0)+(res.total_ped_ven||0), esperadoPre = res.total_pre||0;
+  const fecha = res.fecha_entrega || state.fecha;
+  const q = n => "Q"+Number(n).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+  if(Math.abs(entregable-esperadoEnt)>0.01 || Math.abs(pre-esperadoPre)>0.01 || (res.lineas!=null && nLin!==res.lineas) || (res.clientes!=null && nCli!==res.clientes)){
+    showModal({titulo:"⛔ No cuadra", mensaje:"Los datos preparados no coinciden con sus totales, por eso NO se cargan.\n\nLa app lee: "+nCli+" clientes, "+nLin+" líneas, "+q(entregable)+" + "+q(pre)+" presupuesto.\nSe esperaba: "+(res.clientes??"?")+" clientes, "+(res.lineas??"?")+" líneas, "+q(esperadoEnt)+" + "+q(esperadoPre)+" presupuesto.\n\nPídele a Claude que los prepare de nuevo.", tipo:"alert", btnAceptar:"Entendido", colorAceptar:"#c0392b"});
+    return;
+  }
+  const rutas = Object.entries(res.rutas||{}).map(([r,n])=>r+": "+n).join(" · ");
+  const notas = [];
+  if((res.pedidos_ped_ven||[]).length) notas.push("Pedido de venta (se carga como \"Ped ven\"): "+res.pedidos_ped_ven.join(", "));
+  if((res.cancelados_omitidos||[]).length) notas.push("Cancelados omitidos: "+res.cancelados_omitidos.join(", "));
+  if((res.excluidos_por_cliente||[]).length) notas.push("Excluidos por cliente: "+res.excluidos_por_cliente.join(", "));
+  if((res.excluidos_por_ruta||[]).length) notas.push("Excluidos por ruta: "+res.excluidos_por_ruta.join(", "));
+  if(res.venta_directa && (res.venta_directa.pedidos||[]).length) notas.push("Venta directa aparte (no se carga): "+res.venta_directa.clientes+" cliente(s), "+q(res.venta_directa.total));
+  aArr(st.informativos).forEach(t=>notas.push("ℹ️ "+t));
+  const hall = aArr(st.hallazgos_aceptados);
+  if(hall.length) notas.push("⚠️ Hallazgos que JL aceptó: "+hall.length);
+  const yaHay = Object.keys(state.clienteMap||{}).length>0;
+  const msg = "Entrega del "+fecha+"\n"+nCli+" clientes · "+(res.pedidos??"?")+" pedidos · "+nLin+" líneas\n"+(rutas?rutas+"\n":"")+"A entregar: "+q(entregable)+(pre?"  ·  Presupuesto: "+q(pre):"")+(notas.length?"\n\n"+notas.join("\n"):"")+(yaHay?"\n\n⚠️ Ya hay entregas cargadas: se REEMPLAZAN por estas.":"");
+  showModal({titulo:"📥 Cargar desde Odoo", mensaje:msg, tipo:"confirm", btnAceptar:"Cargar", btnCancelar:"Cancelar", colorAceptar:"#714B67",
+    onAceptar: ()=>procesarFilas(raw, "Odoo "+fecha, fecha)});
 }
 
 async function confirmarLiquidacion() {
@@ -2246,6 +2302,7 @@ function renderUpload() {
       el("label",{style:{fontSize:"13px",fontWeight:"600",color:"#555"}},"Fecha de liquidación"),
       el("input",{type:"date",value:state.fecha,style:{...inp(),marginTop:"6px"},onInput:e=>setState({fecha:e.target.value})})
     ),
+    el("button",{style:{background:"#714B67",color:"#fff",border:"none",borderRadius:"12px",padding:"14px 20px",fontSize:"15px",fontWeight:"700",cursor:"pointer",marginBottom:"16px",width:"100%",maxWidth:"700px"},onClick:cargarDesdeOdoo},"📥 Cargar desde Odoo"),
     el("div",{
       style:{border:"2px dashed #1e3a5f",borderRadius:"12px",padding:"48px",textAlign:"center",background:"#fff",cursor:"pointer",width:"100%",maxWidth:"700px"},
       onClick:()=>document.getElementById("fi").click(),
@@ -6836,6 +6893,7 @@ function renderMenu() {
   }
 
   if(esAdmin) {
+    box.appendChild(btn("📥","Cargar desde Odoo","#714B67","#fff",cargarDesdeOdoo));
     if(!tieneData) box.appendChild(btn("📂","Cargar archivo de entregas","#1e3a5f","#fff",()=>setState({screen:"upload"})));
     else box.appendChild(btn("📂","Cargar nuevo archivo","#7f8c8d","#fff",()=>setState({
       screen:"upload",clienteMap:{},devoluciones:[],estadoEntrega:{},descuentos:{},comentarios:{},comentariosGen:{},
