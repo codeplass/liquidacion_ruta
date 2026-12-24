@@ -286,6 +286,7 @@ let state = {
   gastosDetalle: [{desc:"",monto:"",comentario:"",deCuenta:true}],
   billetes: Object.fromEntries(BILLETES.map(b=>[b,""])),
   monedas: "",
+  efectivoAdicional: "",  // dinero depositado aparte; NO entra en el cuadre
   clienteDetalle: null,
   busqueda: "",
   error: "",
@@ -788,7 +789,7 @@ async function iniciarSesionConUsuario(usuario) {
         motivosDevTotal:datos.motivosDevTotal||{}, descuentos:datos.descuentos||{},
         comentarios:datos.comentarios||{}, comentariosGen:datos.comentariosGen||{}, modoPago:datos.modoPago||{},
         billetes:datos.billetes||Object.fromEntries([1,5,10,20,50,100,200].map(b=>[b,""])),
-        monedas:datos.monedas||"", deposito:datos.deposito||"", transferencia:datos.transferencia||"",
+        monedas:datos.monedas||"", efectivoAdicional:datos.efectivoAdicional||"", deposito:datos.deposito||"", transferencia:datos.transferencia||"",
         gastosDetalle:datos.gastosDetalle||[{desc:"",monto:"",comentario:""}],
         pagoPendiente:datos.pagoPendiente||{},
         confirmado:true, screen:"opciones", cargandoDatos:false, esDiaActivo:true, modoHistorial:false
@@ -802,7 +803,7 @@ async function iniciarSesionConUsuario(usuario) {
         motivosDevTotal:datos.motivosDevTotal||{}, descuentos:datos.descuentos||{},
         comentarios:datos.comentarios||{}, comentariosGen:datos.comentariosGen||{}, modoPago:datos.modoPago||{},
         billetes:datos.billetes||Object.fromEntries([1,5,10,20,50,100,200].map(b=>[b,""])),
-        monedas:datos.monedas||"", deposito:datos.deposito||"", transferencia:datos.transferencia||"",
+        monedas:datos.monedas||"", efectivoAdicional:datos.efectivoAdicional||"", deposito:datos.deposito||"", transferencia:datos.transferencia||"",
         gastosDetalle:datos.gastosDetalle||[{desc:"",monto:"",comentario:""}],
         pagoPendiente:datos.pagoPendiente||{}, esDiaActivo:true, modoHistorial:false
       });
@@ -1038,7 +1039,7 @@ async function guardarCambiosHistorial() {
       devoluciones:devsG,
       descuentos:state.descuentos, comentarios:state.comentarios, comentariosGen:state.comentariosGen||{},
       deposito:state.deposito, transferencia:state.transferencia,
-      gastosDetalle:state.gastosDetalle, billetes:state.billetes, monedas:state.monedas,
+      gastosDetalle:state.gastosDetalle, billetes:state.billetes, monedas:state.monedas, efectivoAdicional:state.efectivoAdicional||"",
       pagoPendiente:state.pagoPendiente,
       modoPago:state.modoPago||{},
       clienteTotales, totalNeto,
@@ -1056,7 +1057,7 @@ async function guardarCambiosHistorial() {
       devoluciones:devsG,
       motivosDevTotal:state.motivosDevTotal, descuentos:state.descuentos,
       comentarios:state.comentarios, comentariosGen:state.comentariosGen||{},
-      billetes:state.billetes, monedas:state.monedas,
+      billetes:state.billetes, monedas:state.monedas, efectivoAdicional:state.efectivoAdicional||"",
       deposito:state.deposito, transferencia:state.transferencia,
       gastosDetalle:state.gastosDetalle,
       pagoPendiente:state.pagoPendiente,
@@ -1248,7 +1249,7 @@ async function procesarFilas(raw, nombreArchivo, fechaForzada) {
     setState({
       clienteMap:cleanMap,devoluciones:[],entregados:{},estadoEntrega:{},motivosDevTotal:{},descuentos:{},comentarios:{},comentariosGen:{},bloqueados:{},
       deposito:"",transferencia:"",gastosDetalle:[{desc:"",monto:"",comentario:"",deCuenta:true}],
-      billetes:Object.fromEntries(BILLETES.map(b=>[b,""])),monedas:"",confirmado:false,
+      billetes:Object.fromEntries(BILLETES.map(b=>[b,""])),monedas:"",efectivoAdicional:"",confirmado:false,
       modoPago:{},pagoPendiente:{},
       loginRepartidor:"",loginAuxiliar:"",
       fileName:nombreArchivo,fecha:fechaDia,screen:"main",busqueda:"",modoHistorial:false,esDiaActivo:true,_claveEdicionHist:""
@@ -1365,7 +1366,7 @@ async function _ejecutarConfirmarLiquidacion() {
       devoluciones:devsC,
       descuentos:state.descuentos, comentarios:state.comentarios, comentariosGen:state.comentariosGen||{},
       deposito:state.deposito, transferencia:state.transferencia,
-      gastosDetalle:state.gastosDetalle, billetes:state.billetes, monedas:state.monedas,
+      gastosDetalle:state.gastosDetalle, billetes:state.billetes, monedas:state.monedas, efectivoAdicional:state.efectivoAdicional||"",
       pagoPendiente:state.pagoPendiente,
       modoPago:state.modoPago,
       clienteTotales, totalNeto,
@@ -1429,6 +1430,7 @@ async function volverADiaDesdMenu(opts) {
     state.comentariosGen = datos.comentariosGen || {};
     state.billetes      = datos.billetes || Object.fromEntries(BILLETES.map(b=>[b,""]));
     state.monedas       = datos.monedas || "";
+    state.efectivoAdicional = datos.efectivoAdicional || "";
     state.deposito      = datos.deposito || "";
     state.transferencia = datos.transferencia || "";
     state.gastosDetalle = datos.gastosDetalle || [{desc:"",monto:"",comentario:"",deCuenta:true}];
@@ -1448,7 +1450,7 @@ async function volverADiaDesdMenu(opts) {
     // (por ejemplo, de una liquidación del historial que se estaba viendo/editando).
     state.clienteMap={}; state.fileName=""; state.estadoEntrega={}; state.entregados={};
     state.bloqueados={}; state.devoluciones=[]; state.motivosDevTotal={}; state.descuentos={};
-    state.comentarios={}; state.comentariosGen={}; state.billetes=Object.fromEntries(BILLETES.map(b=>[b,""])); state.monedas="";
+    state.comentarios={}; state.comentariosGen={}; state.billetes=Object.fromEntries(BILLETES.map(b=>[b,""])); state.monedas=""; state.efectivoAdicional="";
     state.deposito=""; state.transferencia=""; state.gastosDetalle=[{desc:"",monto:"",comentario:"",deCuenta:true}];
     state.pagoPendiente={}; state.modoPago={}; state.loginRepartidor=""; state.loginAuxiliar="";
   }
@@ -1479,7 +1481,7 @@ function renderOpciones() {
   box.appendChild(btn("📁","Cargar nuevo archivo","#7f8c8d",()=>setState({
     screen:"upload",clienteMap:{},devoluciones:[],estadoEntrega:{},descuentos:{},comentarios:{},comentariosGen:{},
     bloqueados:{},deposito:"",transferencia:"",gastosDetalle:[{desc:"",monto:"",comentario:"",deCuenta:true}],
-    billetes:Object.fromEntries([1,5,10,20,50,100,200].map(b=>[b,""])),monedas:"",confirmado:false,modoHistorial:false,
+    billetes:Object.fromEntries([1,5,10,20,50,100,200].map(b=>[b,""])),monedas:"",efectivoAdicional:"",confirmado:false,modoHistorial:false,
     fecha:hoy()
   })));
   box.appendChild(btn("👥","Administrar usuarios","#6c3483",cargarUsuarios));
@@ -1664,6 +1666,7 @@ async function exportarExcel(reg, nombreArchivo) {
     [],["BILLETES","Cantidad","Total Q"],
     ...[1,5,10,20,50,100,200].map(b=>{const c=parseFloat(billetes[b])||0;return c>0?["Q"+b,c,b*c]:null;}).filter(Boolean),
     ["Subtotal billetes","",tB],["Monedas","",mon],["Total efectivo","",tEf],
+    ...((parseFloat(reg.efectivoAdicional)||0)>0?[["Efectivo adicional (no afecta la liquidación)","",parseFloat(reg.efectivoAdicional)]]:[]),
     [],[" OTROS PAGOS","",""],["Deposito bancario","",tDep],["Transferencia","",tTra],
     [],[" GASTOS DE RUTA","Detalle","Monto Q","De cuenta (✓=si)"],
     ...gastos.filter(g=>parseFloat(g.monto)).map(g=>[g.desc||"",g.comentario||"",parseFloat(g.monto),g.deCuenta?"✓":"—"]),
@@ -3059,7 +3062,7 @@ function cargarFechaHistorial(fecha) {
     deposito:reg.deposito||"", transferencia:reg.transferencia||"",
     gastosDetalle:reg.gastosDetalle||[{desc:"",monto:"",comentario:""}],
     billetes:reg.billetes||Object.fromEntries(BILLETES.map(b=>[b,""])),
-    monedas:reg.monedas||"",
+    monedas:reg.monedas||"", efectivoAdicional:reg.efectivoAdicional||"",
     pagoPendiente:reg.pagoPendiente||{}, modoPago:reg.modoPago||{},
     bloqueados:Object.fromEntries(Object.keys(reg.estadoEntrega||reg.entregados||{}).map(k=>[k,true])),
     busqueda:"", clienteDetalle:null, confirmado:true, modoHistorial:true,
@@ -4644,14 +4647,14 @@ function renderMain() {
     if(devsValidas(state.devoluciones,state.clienteMap).length>0) addItem("↩️","Devoluciones",()=>setState({screen:"resumenDevs"}),"#c0392b");
     addItem("📅","Historial",()=>navegarConGuard(abrirHistorial));
     if(state.esAdmin && !state.modoHistorial) addItem("🔀","Mover producto",()=>setState({showMoverProd:true,moverOrigenCliente:"",moverOrigenPedido:"",moverProductoSel:"",moverDestinoCliente:"",moverDestinoPedido:"",moverError:""}),"#d35400");
-    if(state.esAdmin) addItem("📂","Nuevo archivo",()=>navegarConGuard(()=>setState({screen:"upload",clienteMap:{},devoluciones:[],estadoEntrega:{},descuentos:{},comentarios:{},comentariosGen:{},bloqueados:{},deposito:"",transferencia:"",gastosDetalle:[{desc:"",monto:"",comentario:"",deCuenta:true}],billetes:Object.fromEntries(BILLETES.map(b=>[b,""])),monedas:"",confirmado:false,modoHistorial:false,esDiaActivo:false,fecha:hoy()})));
+    if(state.esAdmin) addItem("📂","Nuevo archivo",()=>navegarConGuard(()=>setState({screen:"upload",clienteMap:{},devoluciones:[],estadoEntrega:{},descuentos:{},comentarios:{},comentariosGen:{},bloqueados:{},deposito:"",transferencia:"",gastosDetalle:[{desc:"",monto:"",comentario:"",deCuenta:true}],billetes:Object.fromEntries(BILLETES.map(b=>[b,""])),monedas:"",efectivoAdicional:"",confirmado:false,modoHistorial:false,esDiaActivo:false,fecha:hoy()})));
     if(state.esAdmin) addItem(state.esDiaActivo?"🗑️":"✕", state.esDiaActivo?"Quitar archivo":"Descartar edición", async()=>{
       // state.esDiaActivo distingue si esto es realmente el día activo (Quitar archivo
       // de verdad borra "datos-dia" en Firebase) o si es una edición de un registro del
       // historial abierta con "✏️ Editar" (no debe tocar "datos-dia" de otro día).
       if(state.esDiaActivo){
         showModal({titulo:"⚠️ Quitar archivo", mensaje:"¿Seguro que deseas quitar el archivo del día? Se borrarán todos los datos no confirmados.", tipo:"confirm", btnAceptar:"Quitar archivo", colorAceptar:"#c0392b", btnCancelar:"Cancelar",
-          onAceptar: async () => { await fbRemove("datos-dia"); setState({screen:"menu",clienteMap:{},devoluciones:[],estadoEntrega:{},descuentos:{},comentarios:{},comentariosGen:{},bloqueados:{},deposito:"",transferencia:"",gastosDetalle:[{desc:"",monto:"",comentario:"",deCuenta:true}],billetes:Object.fromEntries(BILLETES.map(b=>[b,""])),monedas:"",confirmado:false,modoHistorial:false,esDiaActivo:false,fecha:hoy()}); } });
+          onAceptar: async () => { await fbRemove("datos-dia"); setState({screen:"menu",clienteMap:{},devoluciones:[],estadoEntrega:{},descuentos:{},comentarios:{},comentariosGen:{},bloqueados:{},deposito:"",transferencia:"",gastosDetalle:[{desc:"",monto:"",comentario:"",deCuenta:true}],billetes:Object.fromEntries(BILLETES.map(b=>[b,""])),monedas:"",efectivoAdicional:"",confirmado:false,modoHistorial:false,esDiaActivo:false,fecha:hoy()}); } });
       } else {
         showModal({titulo:"⚠️ Descartar cambios", mensaje:"¿Seguro que deseas salir sin guardar los cambios de esta liquidación del historial?", tipo:"confirm", btnAceptar:"Descartar cambios", colorAceptar:"#c0392b", btnCancelar:"Cancelar",
           onAceptar: () => salirDeHistorialVista() });
@@ -4681,7 +4684,7 @@ function renderMain() {
     if(state.confirmado || state.modoHistorial) {
       estatusLiq = "Liquidación grabada"; estatusColor = "#27ae60"; estatusIcon = "✅";
     } else if(todasEntregasConfirmadas && tieneCuadre) {
-      estatusLiq = "Liquidación pendiente"; estatusColor = "#e67e22"; estatusIcon = "💳";
+      estatusLiq = "Liquidación finalizada"; estatusColor = "#e67e22"; estatusIcon = "💳";
     } else if(todasEntregasConfirmadas) {
       estatusLiq = "Entrega finalizada"; estatusColor = "#8e44ad"; estatusIcon = "📦";
     } else {
@@ -5436,6 +5439,11 @@ function imprimirTicketEfectivo() {
   ticket.appendChild(fila("", "Billetes", fQ(T.totalBilletes)));
   ticket.appendChild(fila("", "Monedas", fQ(T.totalMonedas)));
   ticket.appendChild(fila("t-tot", "TOTAL", fQ(T.totalEfectivo)));
+  const adicional = parseFloat(state.efectivoAdicional)||0;
+  if(adicional > 0) {
+    ticket.appendChild(fila("", "Efectivo adicional", fQ(adicional)));
+    ticket.appendChild(fila("t-tot", "A DEPOSITAR", fQ(T.totalEfectivo + adicional)));
+  }
 
   const util = TICKET_ANCHO_MM - 2 * TICKET_MARGEN_MM;
   const base = `
@@ -5501,6 +5509,22 @@ function _buildCuadrePanel(modoHistorial, onConfirmar) {
   efTotal.appendChild(el("span",{id:"total-efectivo-span",style:{color:"#27ae60"}},fQ(T0.totalEfectivo)));
   efBox.appendChild(efTotal);
   izqDiv.appendChild(efBox);
+
+  // Efectivo adicional: solo registro de dinero que se deposita aparte. No entra en el cuadre.
+  const adiDiv=el("div");
+  adiDiv.appendChild(el("label",{style:{display:"block",fontSize:"12px",fontWeight:"600",color:"#555",marginBottom:"4px"}},"➕ Efectivo adicional (Q)"));
+  const adiInp=document.createElement("input");
+  adiInp.type="number"; adiInp.min="0"; adiInp.step="0.01"; adiInp.placeholder="0.00";
+  adiInp.style.cssText="width:100%;padding:8px 10px;border-radius:6px;border:1px solid #ccc;font-size:13px;box-sizing:border-box;font-family:sans-serif;"+(state.modoHistorial?";background:#f4f6f9;color:#555;cursor:not-allowed":"");
+  if(state.modoHistorial) adiInp.disabled=true;
+  adiInp.value=state.efectivoAdicional||"";
+  adiInp.setAttribute("data-cuadre","1");
+  adiInp.addEventListener("input",e=>{ state.efectivoAdicional=e.target.value; state._cuadreModificado=true; });
+  adiInp.addEventListener("keydown", focusNextCuadre);
+  adiDiv.appendChild(adiInp);
+  adiDiv.appendChild(el("p",{style:{margin:"4px 0 0",fontSize:"11px",color:"#888"}},"Solo registro: no afecta la liquidación."));
+  izqDiv.appendChild(adiDiv);
+
   const btnImp=el("button",{type:"button",id:"btn-imprimir-efectivo",title:"Imprimir comprobante de efectivo (ticket)",style:{width:"100%",background:"#fff",color:"#1e3a5f",border:"1.5px solid #1e3a5f",borderRadius:"8px",padding:"10px 12px",marginTop:"-4px",fontSize:"14px",fontWeight:"700",cursor:"pointer",fontFamily:"sans-serif"}},"🖨️ Imprimir comprobante");
   btnImp.onclick=imprimirTicketEfectivo;
   izqDiv.appendChild(btnImp);
@@ -5924,7 +5948,7 @@ function renderResumenLiquidacion() {
             const actual = await fbGet("datos-dia");
             if(actual) await fbSet("datos-dia", {
               ...actual,
-              billetes: state.billetes, monedas: state.monedas,
+              billetes: state.billetes, monedas: state.monedas, efectivoAdicional:state.efectivoAdicional||"",
               deposito: state.deposito, transferencia: state.transferencia,
               gastosDetalle: state.gastosDetalle
             });
@@ -6898,7 +6922,7 @@ function renderMenu() {
     else box.appendChild(btn("📂","Cargar nuevo archivo","#7f8c8d","#fff",()=>setState({
       screen:"upload",clienteMap:{},devoluciones:[],estadoEntrega:{},descuentos:{},comentarios:{},comentariosGen:{},
       bloqueados:{},deposito:"",transferencia:"",gastosDetalle:[{desc:"",monto:"",comentario:"",deCuenta:true}],
-      billetes:Object.fromEntries([1,5,10,20,50,100,200].map(b=>[b,""])),monedas:"",confirmado:false,modoHistorial:false,fecha:hoy()
+      billetes:Object.fromEntries([1,5,10,20,50,100,200].map(b=>[b,""])),monedas:"",efectivoAdicional:"",confirmado:false,modoHistorial:false,fecha:hoy()
     })));
     box.appendChild(btn("📅","Ver historial","#2980b9","#fff",abrirHistorial));
     box.appendChild(btn("👥","Administrar usuarios","#6c3483","#fff",cargarUsuarios));
