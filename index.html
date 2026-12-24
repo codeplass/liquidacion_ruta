@@ -4684,7 +4684,7 @@ function renderMain() {
     if(state.confirmado || state.modoHistorial) {
       estatusLiq = "Liquidación grabada"; estatusColor = "#27ae60"; estatusIcon = "✅";
     } else if(todasEntregasConfirmadas && tieneCuadre) {
-      estatusLiq = "Liquidación finalizada"; estatusColor = "#e67e22"; estatusIcon = "💳";
+      estatusLiq = "Liquidación pendiente"; estatusColor = "#e67e22"; estatusIcon = "💳";
     } else if(todasEntregasConfirmadas) {
       estatusLiq = "Entrega finalizada"; estatusColor = "#8e44ad"; estatusIcon = "📦";
     } else {
